@@ -1,0 +1,9 @@
+/// Space Invaders example, built on blood_game_kit. Freestanding wasm32 cdylib.
+Package {
+    name: "invaders"
+    version: "0.1.0"
+    entry: "invaders.root"
+    caps: []
+    ffi: Ffi { symbols: ["game_*"] }
+    deps: [Dep { name: "blood_game_kit", source: .Path { path: "../.." } }]
+}

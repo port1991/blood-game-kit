@@ -1,0 +1,12 @@
+.blood/
+*.wasm
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+examples/*/web/blood-game-host.js
+
+examples/pong/*.png

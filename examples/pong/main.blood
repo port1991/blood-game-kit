@@ -1,0 +1,268 @@
+namespace pong
+
+// Pong for one player against a simple computer paddle, built on blood_game_kit.
+// The host owns two buffers in wasm memory:
+//   state: u32 slots (little endian)
+//   fb:    160 x 120 RGBA bytes
+
+pub const W: i32 = 160
+pub const H: i32 = 120
+pub const STATE_BYTES: u64 = 256
+
+pub const PADDLE_W: i32 = 3
+pub const PADDLE_H: i32 = 18
+pub const LEFT_X: i32 = 6
+pub const RIGHT_X: i32 = 151
+pub const BALL: i32 = 3
+pub const WIN_SCORE: u32 = 5
+pub const TOP: i32 = 12
+
+pub const PH_TITLE: u32 = 0
+pub const PH_SERVE: u32 = 1
+pub const PH_PLAY: u32 = 2
+pub const PH_OVER: u32 = 3
+
+// State slots
+pub const S_MAGIC: u64 = 0
+pub const S_FRAME: u64 = 1
+pub const S_SCENE: u64 = 2
+pub const S_TIMER: u64 = 3
+pub const S_LEFT_Y: u64 = 4
+pub const S_RIGHT_Y: u64 = 5
+pub const S_BALL_X: u64 = 6
+pub const S_BALL_Y: u64 = 7
+pub const S_BALL_VX: u64 = 8
+pub const S_BALL_VY: u64 = 9
+pub const S_SCORE_L: u64 = 10
+pub const S_SCORE_R: u64 = 11
+pub const S_EVENTS: u64 = 12
+pub const S_RNG: u64 = 13
+pub const S_PREV: u64 = 14
+pub const S_SERVE_DIR: u64 = 15
+
+// Sound events returned by each tick
+pub const EV_PADDLE: u32 = 1
+pub const EV_WALL: u32 = 2
+pub const EV_SCORE: u32 = 4
+pub const EV_WIN: u32 = 8
+
+pub const MAGIC: u32 = 0x504f4e47
+
+fn get(s: [u8], slot: u64) -> u32 { blood_game_kit.slot_get(s, slot) }
+fn geti(s: [u8], slot: u64) -> i32 { blood_game_kit.slot_get_i32(s, slot) }
+fn set(mut s: [u8], slot: u64, v: u32) { blood_game_kit.slot_set(mut s, slot, v) }
+fn seti(mut s: [u8], slot: u64, v: i32) { blood_game_kit.slot_set_i32(mut s, slot, v) }
+
+fn center_ball(mut s: [u8]) {
+    seti(mut s, S_BALL_X, (W - BALL) / 2)
+    seti(mut s, S_BALL_Y, TOP + (H - TOP - BALL) / 2)
+    seti(mut s, S_BALL_VX, 0)
+    seti(mut s, S_BALL_VY, 0)
+}
+
+fn init_state(mut s: [u8]) {
+    blood_game_kit.state_clear(mut s)
+    set(mut s, S_MAGIC, MAGIC)
+    blood_game_kit.rng_seed(mut s, S_RNG, 0x1234abcd)
+    seti(mut s, S_LEFT_Y, TOP + (H - TOP - PADDLE_H) / 2)
+    seti(mut s, S_RIGHT_Y, TOP + (H - TOP - PADDLE_H) / 2)
+    seti(mut s, S_SERVE_DIR, 1)
+    center_ball(mut s)
+    blood_game_kit.scene_set(mut s, S_SCENE, S_TIMER, PH_TITLE)
+}
+
+fn start_match(mut s: [u8]) {
+    set(mut s, S_SCORE_L, 0)
+    set(mut s, S_SCORE_R, 0)
+    seti(mut s, S_LEFT_Y, TOP + (H - TOP - PADDLE_H) / 2)
+    seti(mut s, S_RIGHT_Y, TOP + (H - TOP - PADDLE_H) / 2)
+    center_ball(mut s)
+    blood_game_kit.scene_set(mut s, S_SCENE, S_TIMER, PH_SERVE)
+}
+
+fn serve(mut s: [u8]) {
+    let dir = geti(s, S_SERVE_DIR)
+    seti(mut s, S_BALL_VX, dir * 2)
+    let vy = blood_game_kit.rng_range(mut s, S_RNG, -1, 1)
+    seti(mut s, S_BALL_VY, if vy == 0 { 1 } else { vy })
+    blood_game_kit.scene_set(mut s, S_SCENE, S_TIMER, PH_PLAY)
+}
+
+fn move_paddles(mut s: [u8], input: u32) {
+    let ly = geti(s, S_LEFT_Y) + blood_game_kit.axis_y(input) * 2
+    seti(mut s, S_LEFT_Y, blood_game_kit.clamp_i32(ly, TOP, H - PADDLE_H))
+
+    // Computer: follow the ball, but slower than the player and only when the ball comes its way.
+    let ry = geti(s, S_RIGHT_Y)
+    let target = geti(s, S_BALL_Y) + BALL / 2 - PADDLE_H / 2
+    let speed = 1
+    let ny = if target > ry + 2 { ry + speed } else if target < ry - 2 { ry - speed } else { ry }
+    seti(mut s, S_RIGHT_Y, blood_game_kit.clamp_i32(ny, TOP, H - PADDLE_H))
+}
+
+fn bounce_off_paddle(mut s: [u8], paddle_y: i32, dir: i32) {
+    let by = geti(s, S_BALL_Y)
+    let offset = (by + BALL / 2) - (paddle_y + PADDLE_H / 2)
+    let vy = blood_game_kit.clamp_i32(offset / 3, -2, 2)
+    seti(mut s, S_BALL_VY, if vy == 0 { if offset < 0 { -1 } else { 1 } } else { vy })
+    let vx = geti(s, S_BALL_VX)
+    let speed = blood_game_kit.clamp_i32(if vx < 0 { -vx } else { vx }, 2, 4)
+    seti(mut s, S_BALL_VX, dir * speed)
+    blood_game_kit.event_add(mut s, S_EVENTS, EV_PADDLE)
+}
+
+fn score_point(mut s: [u8], left_scored: bool) {
+    if left_scored {
+        set(mut s, S_SCORE_L, get(s, S_SCORE_L) + 1)
+        seti(mut s, S_SERVE_DIR, -1)
+    } else {
+        set(mut s, S_SCORE_R, get(s, S_SCORE_R) + 1)
+        seti(mut s, S_SERVE_DIR, 1)
+    }
+    center_ball(mut s)
+    if get(s, S_SCORE_L) >= WIN_SCORE || get(s, S_SCORE_R) >= WIN_SCORE {
+        blood_game_kit.scene_set(mut s, S_SCENE, S_TIMER, PH_OVER)
+        blood_game_kit.event_add(mut s, S_EVENTS, EV_WIN)
+    } else {
+        blood_game_kit.scene_set(mut s, S_SCENE, S_TIMER, PH_SERVE)
+        blood_game_kit.event_add(mut s, S_EVENTS, EV_SCORE)
+    }
+}
+
+fn update_ball(mut s: [u8]) {
+    let bx = geti(s, S_BALL_X) + geti(s, S_BALL_VX)
+    let by = geti(s, S_BALL_Y) + geti(s, S_BALL_VY)
+    seti(mut s, S_BALL_X, bx)
+    seti(mut s, S_BALL_Y, by)
+
+    if by <= TOP {
+        seti(mut s, S_BALL_Y, TOP)
+        seti(mut s, S_BALL_VY, -geti(s, S_BALL_VY))
+        blood_game_kit.event_add(mut s, S_EVENTS, EV_WALL)
+    } else if by + BALL >= H {
+        seti(mut s, S_BALL_Y, H - BALL)
+        seti(mut s, S_BALL_VY, -geti(s, S_BALL_VY))
+        blood_game_kit.event_add(mut s, S_EVENTS, EV_WALL)
+    }
+
+    let x = geti(s, S_BALL_X)
+    let y = geti(s, S_BALL_Y)
+    let ly = geti(s, S_LEFT_Y)
+    let ry = geti(s, S_RIGHT_Y)
+    if geti(s, S_BALL_VX) < 0 && blood_game_kit.overlaps_xy(x, y, BALL, BALL, LEFT_X, ly, PADDLE_W, PADDLE_H) {
+        seti(mut s, S_BALL_X, LEFT_X + PADDLE_W)
+        bounce_off_paddle(mut s, ly, 1)
+        // speed up a little on every paddle hit
+        if geti(s, S_BALL_VX) < 4 && get(s, S_FRAME) % 3 == 0 { seti(mut s, S_BALL_VX, geti(s, S_BALL_VX) + 1) }
+    } else if geti(s, S_BALL_VX) > 0 && blood_game_kit.overlaps_xy(x, y, BALL, BALL, RIGHT_X, ry, PADDLE_W, PADDLE_H) {
+        seti(mut s, S_BALL_X, RIGHT_X - BALL)
+        bounce_off_paddle(mut s, ry, -1)
+    }
+
+    let nx = geti(s, S_BALL_X)
+    if nx + BALL < 0 {
+        score_point(mut s, false)
+    } else if nx > W {
+        score_point(mut s, true)
+    }
+}
+
+fn tick_state(mut s: [u8], input: u32) -> u32 {
+    if get(s, S_MAGIC) != MAGIC { init_state(mut s) }
+    blood_game_kit.event_clear(mut s, S_EVENTS)
+    set(mut s, S_FRAME, get(s, S_FRAME) + 1)
+    let prev = get(s, S_PREV)
+    set(mut s, S_PREV, input)
+    let action = blood_game_kit.pressed(input, prev, blood_game_kit.IN_A | blood_game_kit.IN_START | blood_game_kit.IN_UP)
+    let scene = blood_game_kit.scene_get(s, S_SCENE)
+
+    if scene == PH_TITLE {
+        if action { start_match(mut s) }
+    } else if scene == PH_SERVE {
+        move_paddles(mut s, input)
+        blood_game_kit.timer_tick(mut s, S_TIMER)
+        if blood_game_kit.timer_get(s, S_TIMER) > 60 || action { serve(mut s) }
+    } else if scene == PH_PLAY {
+        move_paddles(mut s, input)
+        update_ball(mut s)
+    } else if scene == PH_OVER {
+        blood_game_kit.timer_tick(mut s, S_TIMER)
+        if blood_game_kit.timer_get(s, S_TIMER) > 30 && action { start_match(mut s) }
+    }
+    blood_game_kit.event_take(s, S_EVENTS)
+}
+
+fn draw_state(s: [u8], mut fb: [u8]) {
+    blood_game_kit.clear(mut fb, blood_game_kit.BLACK)
+    let scene = blood_game_kit.scene_get(s, S_SCENE)
+    let frame = get(s, S_FRAME)
+
+    blood_game_kit.hline(mut fb, W, H, 0, TOP - 2, W, blood_game_kit.rgb(60, 60, 60))
+    let y = TOP
+    loop (yy: i32 = y) {
+        if yy >= H { break }
+        blood_game_kit.vline(mut fb, W, H, W / 2 - 1, yy, 3, blood_game_kit.rgb(80, 80, 80))
+        continue(yy + 6)
+    }
+
+    blood_game_kit.text(mut fb, W, H, 40, 3, blood_game_kit.digits(get(s, S_SCORE_L), 2), blood_game_kit.WHITE)
+    blood_game_kit.text(mut fb, W, H, W - 48, 3, blood_game_kit.digits(get(s, S_SCORE_R), 2), blood_game_kit.WHITE)
+
+    blood_game_kit.fill_rect(mut fb, W, H, LEFT_X, geti(s, S_LEFT_Y), PADDLE_W, PADDLE_H, blood_game_kit.GREEN)
+    blood_game_kit.fill_rect(mut fb, W, H, RIGHT_X, geti(s, S_RIGHT_Y), PADDLE_W, PADDLE_H, blood_game_kit.rgb(255, 140, 0))
+    if scene == PH_PLAY || scene == PH_SERVE {
+        blood_game_kit.fill_rect(mut fb, W, H, geti(s, S_BALL_X), geti(s, S_BALL_Y), BALL, BALL, blood_game_kit.WHITE)
+    }
+
+    if scene == PH_TITLE {
+        blood_game_kit.text_centered(mut fb, W, H, 40, "PONG", blood_game_kit.GREEN)
+        blood_game_kit.text_centered(mut fb, W, H, 56, "FIRST TO 5 WINS", blood_game_kit.WHITE)
+        if (frame / 30) % 2 == 0 { blood_game_kit.text_centered(mut fb, W, H, 76, "PRESS SPACE", blood_game_kit.YELLOW) }
+        blood_game_kit.text_centered(mut fb, W, H, 96, "MOVE: UP DOWN", blood_game_kit.rgb(150, 150, 150))
+    } else if scene == PH_SERVE {
+        if (frame / 15) % 2 == 0 { blood_game_kit.text_centered(mut fb, W, H, 60, "READY", blood_game_kit.YELLOW) }
+    } else if scene == PH_OVER {
+        let won = get(s, S_SCORE_L) >= WIN_SCORE
+        blood_game_kit.text_centered(mut fb, W, H, 48, if won { "YOU WIN" } else { "COMPUTER WINS" }, if won { blood_game_kit.GREEN } else { blood_game_kit.RED })
+        if blood_game_kit.timer_get(s, S_TIMER) > 30 && (frame / 30) % 2 == 0 {
+            blood_game_kit.text_centered(mut fb, W, H, 66, "PRESS SPACE", blood_game_kit.WHITE)
+        }
+    }
+}
+
+@export("game_state_bytes")
+pub fn state_bytes() -> u32 { STATE_BYTES.to_u32() }
+
+@export("game_fb_bytes")
+pub fn fb_bytes() -> u32 { blood_game_kit.fb_bytes(W, H) }
+
+@export("game_width")
+pub fn width() -> u32 { W.to_u32() }
+
+@export("game_height")
+pub fn height() -> u32 { H.to_u32() }
+
+@export("game_init")
+pub fn init(mut s: [u8]) -> u32 {
+    init_state(mut s)
+    1
+}
+
+@export("game_tick")
+pub fn tick(mut s: [u8], input: u32) -> u32 { tick_state(mut s, input) }
+
+@export("game_draw")
+pub fn draw(s: [u8], mut fb: [u8]) -> u32 {
+    draw_state(s, mut fb)
+    blood_game_kit.scene_get(s, S_SCENE)
+}
+
+@export("game_get")
+pub fn get_slot(s: [u8], slot: u32) -> u32 { blood_game_kit.slot_get(s, slot.to_u64()) }
+
+@export("pong_root")
+pub fn root(flag: u32) -> u32 { STATE_BYTES.to_u32() + flag }
+
+test "overlap sanity" {
+    assert blood_game_kit.overlaps_xy(0, 0, 3, 3, 2, 2, 3, 3)
+}

@@ -1,0 +1,9 @@
+/// Pong example, built on blood_game_kit. Freestanding wasm32 cdylib.
+Package {
+    name: "pong"
+    version: "0.1.0"
+    entry: "pong.root"
+    caps: []
+    ffi: Ffi { symbols: ["game_*", "pong_*"] }
+    deps: [Dep { name: "blood_game_kit", source: .Path { path: "../.." } }]
+}

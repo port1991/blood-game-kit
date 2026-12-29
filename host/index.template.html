@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>__TITLE__</title>
+<link rel="icon" href="data:,">
+<style>
+  html, body { margin: 0; height: 100%; background: #050505; color: #ddd; font-family: ui-monospace, Menlo, Consolas, monospace; }
+  body { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; touch-action: none; }
+  canvas { image-rendering: pixelated; image-rendering: crisp-edges; background: #000; width: min(96vw, calc(90vh * __W__ / __H__)); height: auto; border: 2px solid #1c1c1c; }
+  .bar { display: flex; gap: 12px; align-items: center; font-size: 13px; color: #9a9a9a; }
+  button { font: inherit; color: #eee; background: #1a1a1a; border: 1px solid #444; border-radius: 8px; padding: 8px 12px; }
+  #touch { display: none; width: min(96vw, 520px); justify-content: space-between; gap: 12px; }
+  #touch button { flex: 1; min-height: 64px; font-size: 22px; user-select: none; }
+  @media (pointer: coarse) { #touch { display: flex; } }
+  .help { font-size: 12px; color: #777; text-align: center; }
+  .err { color: #ff6060; }
+</style>
+</head>
+<body>
+  <canvas id="screen" width="__W__" height="__H__" aria-label="__TITLE__"></canvas>
+  <div class="bar">
+    <span id="status">Loading Blood…</span>
+    <button id="mute" type="button">Sound: on</button>
+  </div>
+  <div id="touch">
+__TOUCH__
+  </div>
+  <div class="help">__HELP__</div>
+<script type="module">
+import { start } from "./blood-game-host.js";
+start({
+  wasm: "__WASM__",
+  canvas: "#screen",
+  status: "#status",
+  mute: "#mute",
+  touch: "#touch",
+  sounds: __SOUNDS__,
+}).catch((err) => {
+  const status = document.getElementById("status");
+  status.textContent = String(err && err.message ? err.message : err);
+  status.className = "err";
+  console.error(err);
+});
+</script>
+</body>
+</html>
