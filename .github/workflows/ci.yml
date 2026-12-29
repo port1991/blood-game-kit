@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        blood: ["0.0.25", "0.0.26"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood ${{ matrix.blood }} from the official release
+        run: |
+          set -euo pipefail
+          ver="${{ matrix.blood }}"
+          base="https://github.com/anomalyco/blood/releases/download/v$ver"
+          archive="blood-$ver-linux-x86_64.tar.gz"
+          mkdir -p "$HOME/.blood-ci"
+          curl -fsSL "$base/$archive" -o "$HOME/.blood-ci/$archive"
+          curl -fsSL "$base/SHA256SUMS.txt" -o "$HOME/.blood-ci/SHA256SUMS.txt"
+          (cd "$HOME/.blood-ci" && grep "  $archive\$" SHA256SUMS.txt | sha256sum -c -)
+          tar -xzf "$HOME/.blood-ci/$archive" -C "$HOME/.blood-ci"
+          echo "$HOME/.blood-ci" >> "$GITHUB_PATH"
+
+      - name: Check, test and lint
+        run: |
+          blood --version
+          blood check
+          blood test
+          blood lint
+
+      - name: Build the examples to WebAssembly
+        run: |
+          ./examples/invaders/build.sh
+          ./examples/pong/build.sh
+          ls -la examples/invaders/web examples/pong/web
+
+      - name: Run Pong headless in Node
+        run: node examples/pong/sim.mjs examples/pong/web/pong.wasm 14
+
+      - name: Use the kit from a fresh project via git
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          rm -rf consumer && blood new consumer --name consumer
+          cd consumer
+          git -C "$GITHUB_WORKSPACE" tag -f ci-local
+          blood pkg add "file://$GITHUB_WORKSPACE" --tag ci-local --name blood_game_kit
+          cat > main.blood <<'BLOOD'
+          namespace consumer
+
+          pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+              let hit = blood_game_kit.overlaps(blood_game_kit.rect(0, 0, 2, 2), blood_game_kit.rect(1, 1, 2, 2))
+              std.sys.Stdio.write_out("overlap=$hit\n")?
+          }
+          BLOOD
+          blood run | tee out.txt
+          grep -q "overlap=true" out.txt
